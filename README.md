@@ -8,6 +8,16 @@
 
 A Discord music bot with YouTube and Spotify support, built with Python.
 
+<p align="center">
+
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![Discord](https://img.shields.io/badge/Discord-5865F2?style=flat&logo=discord&logoColor=white)]()
+[![Windows](https://img.shields.io/badge/Windows-0078D6?style=flat&logo=windows&logoColor=white)]()
+[![Linux](https://img.shields.io/badge/Linux-FCC624?style=flat&logo=linux&logoColor=black)]()
+[![macOS](https://img.shields.io/badge/macOS-000000?style=flat&logo=apple&logoColor=white)]()
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+</p>
+
 ## Features
 
 - Play music from YouTube URLs, Spotify URLs (tracks, playlists, albums), or search queries
@@ -65,7 +75,7 @@ uv run python main.py
 
 ## License
 
-MIT
+Licensed under the [MIT License](LICENSE). See the LICENSE file for details.
 
 ---
 
