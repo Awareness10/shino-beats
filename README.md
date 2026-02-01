@@ -73,6 +73,14 @@ uv run python main.py
 | `/queue` | Show the current queue |
 | `/np` | Show the currently playing track |
 
+## Development
+
+```bash
+uv sync                  # install deps (including dev)
+uv run pytest tests/ -v  # run tests
+uvx ruff check .         # lint
+```
+
 ## License
 
 Licensed under the [MIT License](LICENSE). See the LICENSE file for details.

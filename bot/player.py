@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import deque
 
 import discord
 
 from bot.sources import FFMPEG_OPTS, Track
 
+log = logging.getLogger(__name__)
+
 
 class GuildPlayer:
     """Manages audio playback and queue for a single guild."""
 
-    def __init__(self, bot: discord.Bot, guild_id: int):
+    def __init__(self, bot: discord.Bot, guild_id: int) -> None:
         self.bot = bot
         self.guild_id = guild_id
         self.queue: deque[Track] = deque()
@@ -34,7 +37,7 @@ class GuildPlayer:
 
     async def play_next(self, error: Exception | None = None) -> None:
         if error:
-            print(f"Player error: {error}")
+            log.error("Player error: %s", error)
 
         if not self.queue:
             self.current = None
@@ -90,9 +93,10 @@ class GuildPlayer:
     def _start_idle(self) -> None:
         self._cancel_idle()
 
-        async def _disconnect_after_idle():
+        async def _disconnect_after_idle() -> None:
             await asyncio.sleep(60)
-            if self.voice_client and self.voice_client.is_connected() and not self.voice_client.is_playing():
+            vc = self.voice_client
+            if vc and vc.is_connected() and not vc.is_playing():
                 await self.voice_client.disconnect()
                 self.voice_client = None
 

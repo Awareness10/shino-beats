@@ -6,8 +6,8 @@ import re
 from dataclasses import dataclass
 
 import spotipy
-from spotipy.oauth2 import SpotifyClientCredentials
 import yt_dlp
+from spotipy.oauth2 import SpotifyClientCredentials
 
 SPOTIFY_TRACK_RE = re.compile(r"open\.spotify\.com/track/([a-zA-Z0-9]+)")
 SPOTIFY_PLAYLIST_RE = re.compile(r"open\.spotify\.com/playlist/([a-zA-Z0-9]+)")
@@ -25,7 +25,10 @@ YDL_OPTS = {
 }
 
 FFMPEG_OPTS = {
-    "before_options": "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -probesize 10M -analyzeduration 10M",
+    "before_options": (
+        "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+        " -probesize 10M -analyzeduration 10M"
+    ),
     # Resample to 48kHz stereo (Discord native rate).
     # Volume filter with mild compression instead of real-time loudnorm,
     # which can cause micro-cuts due to lack of lookahead in streaming mode.
@@ -74,15 +77,15 @@ def _resolve_spotify_tracks(sp: spotipy.Spotify, url: str) -> list[str]:
     return queries
 
 
-def _ytdl_extract(query: str) -> dict | None:
-    with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:
+def _ytdl_extract(query: str) -> dict[str, object] | None:
+    with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:  # type: ignore[arg-type]
         info = ydl.extract_info(query, download=False)
         if not info:
             return None
         if "entries" in info:
             entries = list(info["entries"])
             info = entries[0] if entries else None
-        return info
+        return info  # type: ignore[return-value]
 
 
 async def resolve(
@@ -103,7 +106,9 @@ async def resolve(
                 None, functools.partial(_ytdl_extract, sq)
             )
             if info and info.get("url"):
-                tracks.append(Track(title=info.get("title", sq), url=info["url"], original_query=sq))
+                tracks.append(
+                    Track(title=info.get("title", sq), url=info["url"], original_query=sq)
+                )
         return tracks
 
     # YouTube URL or text search → YouTube directly

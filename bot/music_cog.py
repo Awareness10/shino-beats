@@ -1,21 +1,23 @@
-import discord
-from discord.ext import commands
+from __future__ import annotations
 
+import discord
 import spotipy
+from discord.ext import commands
 
 from bot.player import get_player
 from bot.sources import resolve
 
 
 class Music(commands.Cog):
-    def __init__(self, bot: discord.Bot, spotify: spotipy.Spotify | None):
+    def __init__(self, bot: discord.Bot, spotify: spotipy.Spotify | None) -> None:
         self.bot = bot
         self.spotify = spotify
 
     @discord.slash_command(description="Play a song from YouTube, Spotify, or a search query")
-    async def play(self, ctx: discord.ApplicationContext, query: str):
+    async def play(self, ctx: discord.ApplicationContext, query: str) -> None:
         if not ctx.author.voice or not ctx.author.voice.channel:
-            return await ctx.respond("You need to be in a voice channel.", ephemeral=True)
+            await ctx.respond("You need to be in a voice channel.", ephemeral=True)
+            return
 
         await ctx.defer()
 
@@ -24,14 +26,15 @@ class Music(commands.Cog):
 
         tracks = await resolve(query, self.bot.loop, self.spotify)
         if not tracks:
-            return await ctx.followup.send("No results found.")
+            await ctx.followup.send("No results found.")
+            return
 
         count = player.enqueue(tracks)
 
         if not player.current:
             await player.play_next()
             now = player.current
-            msg = f"Now playing: **{now.title}**"
+            msg = f"Now playing: **{now.title}**" if now else "Now playing"
             if count > 1:
                 msg += f"\nand queued {count - 1} more track(s)"
         else:
@@ -43,7 +46,7 @@ class Music(commands.Cog):
         await ctx.followup.send(msg)
 
     @discord.slash_command(description="Skip the current track")
-    async def skip(self, ctx: discord.ApplicationContext):
+    async def skip(self, ctx: discord.ApplicationContext) -> None:
         player = get_player(self.bot, ctx.guild_id)
         skipped = await player.skip()
         if skipped:
@@ -52,13 +55,13 @@ class Music(commands.Cog):
             await ctx.respond("Nothing is playing.", ephemeral=True)
 
     @discord.slash_command(description="Stop playback and clear the queue")
-    async def stop(self, ctx: discord.ApplicationContext):
+    async def stop(self, ctx: discord.ApplicationContext) -> None:
         player = get_player(self.bot, ctx.guild_id)
         await player.stop()
         await ctx.respond("Stopped and disconnected.")
 
     @discord.slash_command(description="Pause playback")
-    async def pause(self, ctx: discord.ApplicationContext):
+    async def pause(self, ctx: discord.ApplicationContext) -> None:
         player = get_player(self.bot, ctx.guild_id)
         if player.pause():
             await ctx.respond("Paused.")
@@ -66,7 +69,7 @@ class Music(commands.Cog):
             await ctx.respond("Nothing to pause.", ephemeral=True)
 
     @discord.slash_command(description="Resume playback")
-    async def resume(self, ctx: discord.ApplicationContext):
+    async def resume(self, ctx: discord.ApplicationContext) -> None:
         player = get_player(self.bot, ctx.guild_id)
         if player.resume():
             await ctx.respond("Resumed.")
@@ -74,11 +77,12 @@ class Music(commands.Cog):
             await ctx.respond("Nothing to resume.", ephemeral=True)
 
     @discord.slash_command(description="Show the current queue")
-    async def queue(self, ctx: discord.ApplicationContext):
+    async def queue(self, ctx: discord.ApplicationContext) -> None:
         player = get_player(self.bot, ctx.guild_id)
 
         if not player.current and not player.queue:
-            return await ctx.respond("Queue is empty.", ephemeral=True)
+            await ctx.respond("Queue is empty.", ephemeral=True)
+            return
 
         embed = discord.Embed(title="Music Queue", color=discord.Color.blurple())
 
@@ -97,7 +101,7 @@ class Music(commands.Cog):
         await ctx.respond(embed=embed)
 
     @discord.slash_command(name="np", description="Show what's currently playing")
-    async def now_playing(self, ctx: discord.ApplicationContext):
+    async def now_playing(self, ctx: discord.ApplicationContext) -> None:
         player = get_player(self.bot, ctx.guild_id)
         if player.current:
             embed = discord.Embed(
