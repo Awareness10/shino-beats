@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import deque
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import discord
 import pytest
 
 from bot.music_cog import Music
@@ -29,7 +30,9 @@ def ctx():
     c.followup = MagicMock()
     c.followup.send = AsyncMock()
     c.guild_id = 1
-    c.author.voice.channel = MagicMock()
+    author = MagicMock(spec=discord.Member)
+    author.voice.channel = MagicMock()
+    c.author = author
     return c
 
 
@@ -54,7 +57,7 @@ def mock_player():
 class TestPlay:
     @pytest.mark.asyncio
     async def test_not_in_voice(self, cog, ctx):
-        ctx.author.voice = None
+        ctx.author = MagicMock(spec=discord.User)  # User has no .voice
         await Music.play.callback(cog, ctx, "test")
         ctx.respond.assert_awaited_once()
         assert "voice channel" in ctx.respond.call_args[0][0]

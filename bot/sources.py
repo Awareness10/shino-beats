@@ -57,22 +57,25 @@ def _resolve_spotify_tracks(sp: spotipy.Spotify, url: str) -> list[str]:
 
     if m := SPOTIFY_TRACK_RE.search(url):
         track = sp.track(m.group(1))
-        artist = track["artists"][0]["name"]
-        queries.append(f"{artist} - {track['name']}")
+        if track:
+            artist = track["artists"][0]["name"]
+            queries.append(f"{artist} - {track['name']}")
 
     elif m := SPOTIFY_PLAYLIST_RE.search(url):
         results = sp.playlist_tracks(m.group(1))
-        for item in results["items"]:
-            track = item["track"]
-            if track:
-                artist = track["artists"][0]["name"]
-                queries.append(f"{artist} - {track['name']}")
+        if results:
+            for item in results["items"]:
+                track = item["track"]
+                if track:
+                    artist = track["artists"][0]["name"]
+                    queries.append(f"{artist} - {track['name']}")
 
     elif m := SPOTIFY_ALBUM_RE.search(url):
         results = sp.album_tracks(m.group(1))
-        for track in results["items"]:
-            artist = track["artists"][0]["name"]
-            queries.append(f"{artist} - {track['name']}")
+        if results:
+            for track in results["items"]:
+                artist = track["artists"][0]["name"]
+                queries.append(f"{artist} - {track['name']}")
 
     return queries
 
@@ -107,7 +110,11 @@ async def resolve(
             )
             if info and info.get("url"):
                 tracks.append(
-                    Track(title=info.get("title", sq), url=info["url"], original_query=sq)
+                    Track(
+                        title=str(info.get("title", sq)),
+                        url=str(info["url"]),
+                        original_query=sq,
+                    )
                 )
         return tracks
 
@@ -121,6 +128,8 @@ async def resolve(
         None, functools.partial(_ytdl_extract, search)
     )
     if info and info.get("url"):
-        tracks.append(Track(title=info.get("title", query), url=info["url"], original_query=query))
+        tracks.append(
+            Track(title=str(info.get("title", query)), url=str(info["url"]), original_query=query)
+        )
 
     return tracks

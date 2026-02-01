@@ -22,9 +22,10 @@ class GuildPlayer:
         self.voice_client: discord.VoiceClient | None = None
         self._idle_task: asyncio.Task | None = None
 
-    async def connect(self, channel: discord.VoiceChannel) -> None:
+    async def connect(self, channel: discord.VoiceChannel | discord.StageChannel) -> None:
         if self.voice_client and self.voice_client.is_connected():
-            if self.voice_client.channel.id != channel.id:
+            current = self.voice_client.channel
+            if getattr(current, "id", None) != channel.id:
                 await self.voice_client.move_to(channel)
         else:
             self.voice_client = await channel.connect()
@@ -51,7 +52,7 @@ class GuildPlayer:
             return
 
         source = discord.PCMVolumeTransformer(
-            discord.FFmpegPCMAudio(self.current.url, **FFMPEG_OPTS),
+            discord.FFmpegPCMAudio(self.current.url, **FFMPEG_OPTS),  # type: ignore[arg-type]
             volume=1.0,
         )
 
@@ -97,7 +98,7 @@ class GuildPlayer:
             await asyncio.sleep(60)
             vc = self.voice_client
             if vc and vc.is_connected() and not vc.is_playing():
-                await self.voice_client.disconnect()
+                await vc.disconnect()
                 self.voice_client = None
 
         self._idle_task = asyncio.ensure_future(_disconnect_after_idle())
