@@ -67,7 +67,7 @@ class GuildPlayer:
     async def skip(self) -> Track | None:
         skipped = self.current
         if self.voice_client and self.voice_client.is_playing():
-            self.voice_client.stop()  # triggers after callback → play_next
+            self.voice_client.stop()  # triggers after callback -> play_next
         return skipped
 
     async def stop(self) -> None:

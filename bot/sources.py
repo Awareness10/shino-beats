@@ -99,7 +99,7 @@ async def resolve(
     """Resolve a user query into a list of playable Tracks."""
     tracks: list[Track] = []
 
-    # Spotify URL → list of search queries → YouTube
+    # Spotify URL -> list of search queries -> YouTube
     if "spotify.com" in query and spotify:
         search_queries = await loop.run_in_executor(
             None, functools.partial(_resolve_spotify_tracks, spotify, query)
@@ -118,7 +118,7 @@ async def resolve(
                 )
         return tracks
 
-    # YouTube URL or text search → YouTube directly
+    # YouTube URL or text search -> YouTube directly
     if YOUTUBE_RE.search(query):
         search = query
     else:
