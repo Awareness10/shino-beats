@@ -139,6 +139,11 @@ class Music(commands.Cog):
         count = player.enqueue(tracks)
         if was_idle:
             await player.play_next()
+            if player.current is None:
+                await ctx.followup.send(
+                    "Couldn't start playback. Check the bot's logs.", ephemeral=True
+                )
+                return
         await ctx.followup.send(
             self._play_message(player.current if was_idle else None, tracks, count, was_idle)
         )

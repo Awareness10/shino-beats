@@ -485,3 +485,18 @@ class TestSlashOptions:
         mock_resolve.assert_awaited_once()
         assert mock_resolve.call_args[0][0] == "fred again london"
         assert track.title in ctx.followup.send.call_args[0][0]
+
+
+class TestPlaybackStartFailure:
+    @pytest.mark.asyncio
+    @patch("bot.music_cog.resolve", new_callable=AsyncMock)
+    async def test_first_track_fails_to_start(self, mock_resolve, cog, ctx, mock_player):
+        mock_resolve.return_value = [make_track(1)]
+        mock_player.current = None  # play_next leaves current unset
+        cog.players.get.return_value = mock_player
+
+        await Music.play.callback(cog, ctx, "test")
+
+        ctx.followup.send.assert_awaited_once()
+        assert ctx.followup.send.call_args[0][0] == "Couldn't start playback. Check the bot's logs."
+        assert ctx.followup.send.call_args[1]["ephemeral"] is True

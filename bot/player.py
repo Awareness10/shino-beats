@@ -5,6 +5,7 @@ import concurrent.futures
 import logging
 from collections import deque
 from collections.abc import Callable
+from urllib.parse import urlparse
 
 import discord
 
@@ -60,23 +61,43 @@ class GuildPlayer:
         if error:
             log.error("Player error: %s", error)
 
-        if not self.queue:
-            self.current = None
-            self._start_idle()
+        while True:
+            if not self.queue:
+                self.current = None
+                self._start_idle()
+                return
+
+            if not self.voice_client or not self.voice_client.is_connected():
+                log.warning(
+                    "Guild %s: not connected to voice; leaving queue intact.", self.guild_id
+                )
+                self.current = None
+                return
+
+            self._cancel_idle()
+            track = self.current = self.queue.popleft()
+            try:
+                self._start_track(track)
+            except Exception:
+                log.exception(
+                    "Guild %s: failed to start playback of %r; skipping.",
+                    self.guild_id,
+                    track.title,
+                )
+                self.current = None
+                continue
             return
 
-        if not self.voice_client or not self.voice_client.is_connected():
-            log.warning("Guild %s: not connected to voice; leaving queue intact.", self.guild_id)
-            self.current = None
-            return
-
-        self._cancel_idle()
-        self.current = self.queue.popleft()
+    def _start_track(self, track: Track) -> None:
+        vc = self.voice_client
+        assert vc is not None
         loop = self._loop = asyncio.get_running_loop()
+        log.info("Now playing: %s (guild %s, ffmpeg=%s)", track.title, self.guild_id, self.ffmpeg)
+        log.debug("Stream host: %s", urlparse(track.url).hostname)
 
         source = discord.PCMVolumeTransformer(
             discord.FFmpegPCMAudio(
-                self.current.url,
+                track.url,
                 executable=self.ffmpeg,
                 **FFMPEG_OPTS,  # type: ignore[arg-type]
             ),
@@ -84,6 +105,8 @@ class GuildPlayer:
         )
 
         def after_callback(err: Exception | None) -> None:
+            if err is not None:
+                log.warning("Guild %s: playback error for %r: %s", self.guild_id, track.title, err)
             if loop.is_closed():
                 log.debug("Loop closed; dropping after-callback for guild %s", self.guild_id)
                 return
@@ -96,10 +119,12 @@ class GuildPlayer:
                 return
             fut.add_done_callback(_log_future_exc)
 
-        self.voice_client.play(source, after=after_callback)
+        vc.play(source, after=after_callback)
+        if vc.is_playing() and not vc.is_connected():
+            log.warning("Guild %s: voice client is playing but not connected.", self.guild_id)
         # Set after play() so the encoder is initialized; never let this break playback.
         try:
-            encoder = getattr(self.voice_client, "encoder", None)
+            encoder = getattr(vc, "encoder", None)
             if encoder is not None:
                 encoder.set_bitrate(128)
         except Exception as e:  # noqa: BLE001

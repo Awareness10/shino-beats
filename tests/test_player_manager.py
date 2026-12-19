@@ -4,6 +4,8 @@ import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import discord
+
 from bot.player import GuildPlayer, PlayerManager
 from tests.conftest import make_track
 
@@ -154,3 +156,80 @@ async def test_after_callback_with_closed_loop_is_quiet(mock_bot, mock_voice_cli
     after = mock_voice_client.play.call_args.kwargs["after"]
     with patch("bot.player.asyncio.run_coroutine_threadsafe", side_effect=RuntimeError):
         after(None)  # must not raise
+
+
+async def test_ffmpeg_failure_skips_to_next_and_logs(mock_bot, mock_voice_client, caplog):
+    p = GuildPlayer(mock_bot, 7)
+    p.voice_client = mock_voice_client
+    p.enqueue([make_track(1), make_track(2)])
+    calls = []
+
+    def fake_ffmpeg(url, **kw):
+        calls.append(url)
+        if len(calls) == 1:
+            raise discord.ClientException("ffmpeg was not found")
+        return MagicMock()
+
+    with (
+        patch("discord.FFmpegPCMAudio", side_effect=fake_ffmpeg),
+        patch("discord.PCMVolumeTransformer"),
+        caplog.at_level(logging.ERROR, logger="bot.player"),
+    ):
+        await p.play_next()
+    assert "Track 1" in caplog.text and "Guild 7" in caplog.text
+    assert p.current is not None and p.current.title == "Track 2"
+    mock_voice_client.play.assert_called_once()
+
+
+async def test_all_tracks_failing_leaves_no_stuck_current(mock_bot, mock_voice_client):
+    p = GuildPlayer(mock_bot, 1)
+    p.voice_client = mock_voice_client
+    p.enqueue([make_track(1), make_track(2)])
+    with patch("discord.FFmpegPCMAudio", side_effect=RuntimeError("x")):
+        await p.play_next()
+    assert p.current is None and len(p.queue) == 0
+    assert p._idle_task is not None
+    p._cancel_idle()
+
+
+async def test_after_error_logged_as_warning(mock_bot, mock_voice_client, caplog):
+    p = GuildPlayer(mock_bot, 1)
+    p.voice_client = mock_voice_client
+    p.enqueue([make_track(1)])
+    with patch("discord.FFmpegPCMAudio"), patch("discord.PCMVolumeTransformer"):
+        await p.play_next()
+    after = mock_voice_client.play.call_args.kwargs["after"]
+    p.play_next = AsyncMock()
+    with caplog.at_level(logging.WARNING, logger="bot.player"):
+        after(RuntimeError("ffmpeg exited 1"))
+        await asyncio.sleep(0.02)
+    assert "ffmpeg exited 1" in caplog.text
+
+
+async def test_now_playing_logged_without_full_url(mock_bot, mock_voice_client, caplog):
+    p = GuildPlayer(mock_bot, 1, ffmpeg="/opt/ff")
+    p.voice_client = mock_voice_client
+    p.enqueue([make_track(1)])
+    with (
+        patch("discord.FFmpegPCMAudio"),
+        patch("discord.PCMVolumeTransformer"),
+        caplog.at_level(logging.DEBUG, logger="bot.player"),
+    ):
+        await p.play_next()
+    assert "Now playing: Track 1" in caplog.text and "/opt/ff" in caplog.text
+    assert "example.com" in caplog.text and "http://example.com/1" not in caplog.text
+
+
+async def test_playing_but_disconnected_warns(mock_bot, mock_voice_client, caplog):
+    p = GuildPlayer(mock_bot, 1)
+    p.voice_client = mock_voice_client
+    p.enqueue([make_track(1)])
+    mock_voice_client.is_connected.side_effect = [True, False]
+    mock_voice_client.is_playing.return_value = True
+    with (
+        patch("discord.FFmpegPCMAudio"),
+        patch("discord.PCMVolumeTransformer"),
+        caplog.at_level(logging.WARNING, logger="bot.player"),
+    ):
+        await p.play_next()
+    assert "playing but not connected" in caplog.text
