@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import logging
 from collections import deque
+from collections.abc import Callable
 
 import discord
 
@@ -11,12 +13,30 @@ from bot.sources import FFMPEG_OPTS, Track
 log = logging.getLogger(__name__)
 
 
+def _log_future_exc(fut: concurrent.futures.Future) -> None:
+    if fut.cancelled():
+        return
+    exc = fut.exception()
+    if exc is not None:
+        log.error("play_next failed", exc_info=exc)
+
+
 class GuildPlayer:
     """Manages audio playback and queue for a single guild."""
 
-    def __init__(self, bot: discord.Bot, guild_id: int) -> None:
+    def __init__(
+        self,
+        bot: discord.Bot,
+        guild_id: int,
+        *,
+        ffmpeg: str = "ffmpeg",
+        on_idle_disconnect: Callable[[int], None] | None = None,
+    ) -> None:
         self.bot = bot
         self.guild_id = guild_id
+        self.ffmpeg = ffmpeg
+        self._on_idle_disconnect = on_idle_disconnect
+        self._loop: asyncio.AbstractEventLoop | None = None
         self.queue: deque[Track] = deque()
         self.current: Track | None = None
         self.voice_client: discord.VoiceClient | None = None
@@ -45,24 +65,45 @@ class GuildPlayer:
             self._start_idle()
             return
 
-        self._cancel_idle()
-        self.current = self.queue.popleft()
-
         if not self.voice_client or not self.voice_client.is_connected():
+            log.warning("Guild %s: not connected to voice; leaving queue intact.", self.guild_id)
+            self.current = None
             return
 
+        self._cancel_idle()
+        self.current = self.queue.popleft()
+        loop = self._loop = asyncio.get_running_loop()
+
         source = discord.PCMVolumeTransformer(
-            discord.FFmpegPCMAudio(self.current.url, **FFMPEG_OPTS),  # type: ignore[arg-type]
+            discord.FFmpegPCMAudio(
+                self.current.url,
+                executable=self.ffmpeg,
+                **FFMPEG_OPTS,  # type: ignore[arg-type]
+            ),
             volume=1.0,
         )
 
         def after_callback(err: Exception | None) -> None:
+            if loop.is_closed():
+                log.debug("Loop closed; dropping after-callback for guild %s", self.guild_id)
+                return
             coro = self.play_next(err)
-            asyncio.run_coroutine_threadsafe(coro, self.bot.loop)
+            try:
+                fut = asyncio.run_coroutine_threadsafe(coro, loop)
+            except RuntimeError:
+                coro.close()
+                log.debug("Loop closed; dropping after-callback for guild %s", self.guild_id)
+                return
+            fut.add_done_callback(_log_future_exc)
 
         self.voice_client.play(source, after=after_callback)
-        # Set after play() so the encoder is initialized
-        self.voice_client.encoder.set_bitrate(128)
+        # Set after play() so the encoder is initialized; never let this break playback.
+        try:
+            encoder = getattr(self.voice_client, "encoder", None)
+            if encoder is not None:
+                encoder.set_bitrate(128)
+        except Exception as e:  # noqa: BLE001
+            log.debug("Could not set encoder bitrate: %s", e)
 
     async def skip(self) -> Track | None:
         skipped = self.current
@@ -73,11 +114,12 @@ class GuildPlayer:
     async def stop(self) -> None:
         self.queue.clear()
         self.current = None
-        if self.voice_client:
-            self.voice_client.stop()
-            await self.voice_client.disconnect()
-            self.voice_client = None
         self._cancel_idle()
+        # Detach first so re-entrant stop() calls are no-ops.
+        vc, self.voice_client = self.voice_client, None
+        if vc:
+            vc.stop()
+            await vc.disconnect()
 
     def pause(self) -> bool:
         if self.voice_client and self.voice_client.is_playing():
@@ -96,10 +138,16 @@ class GuildPlayer:
 
         async def _disconnect_after_idle() -> None:
             await asyncio.sleep(60)
+            # Forget this task so _cancel_idle() cannot cancel an in-flight disconnect.
+            self._idle_task = None
             vc = self.voice_client
             if vc and vc.is_connected() and not vc.is_playing():
-                await vc.disconnect()
                 self.voice_client = None
+                try:
+                    await vc.disconnect()
+                finally:
+                    if self._on_idle_disconnect:
+                        self._on_idle_disconnect(self.guild_id)
 
         self._idle_task = asyncio.ensure_future(_disconnect_after_idle())
 
@@ -109,11 +157,41 @@ class GuildPlayer:
             self._idle_task = None
 
 
-# Per-guild player registry
-_players: dict[int, GuildPlayer] = {}
+class PlayerManager:
+    """Owns the per-guild GuildPlayer instances."""
 
+    def __init__(self, bot: discord.Bot, *, ffmpeg: str = "ffmpeg") -> None:
+        self.bot = bot
+        self.ffmpeg = ffmpeg
+        self._by_guild: dict[int, GuildPlayer] = {}
 
-def get_player(bot: discord.Bot, guild_id: int) -> GuildPlayer:
-    if guild_id not in _players:
-        _players[guild_id] = GuildPlayer(bot, guild_id)
-    return _players[guild_id]
+    def get(self, guild_id: int) -> GuildPlayer:
+        if guild_id not in self._by_guild:
+            self._by_guild[guild_id] = GuildPlayer(
+                self.bot,
+                guild_id,
+                ffmpeg=self.ffmpeg,
+                on_idle_disconnect=self._drop,
+            )
+        return self._by_guild[guild_id]
+
+    def peek(self, guild_id: int) -> GuildPlayer | None:
+        return self._by_guild.get(guild_id)
+
+    def _drop(self, guild_id: int) -> None:
+        self._by_guild.pop(guild_id, None)
+
+    async def remove(self, guild_id: int) -> None:
+        player = self._by_guild.pop(guild_id, None)
+        if player:
+            await player.stop()
+
+    async def shutdown(self) -> None:
+        for guild_id in list(self._by_guild):
+            try:
+                await self.remove(guild_id)
+            except Exception:
+                log.exception("Error stopping player for guild %s", guild_id)
+
+    def __len__(self) -> int:
+        return len(self._by_guild)

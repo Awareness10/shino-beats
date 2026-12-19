@@ -9,16 +9,16 @@ from bot.sources import Track
 
 
 @pytest.fixture
-def event_loop():
+def loop():
     loop = asyncio.new_event_loop()
     yield loop
     loop.close()
 
 
 @pytest.fixture
-def mock_bot(event_loop):
+def mock_bot(loop):
     bot = MagicMock()
-    bot.loop = event_loop
+    bot.loop = loop
     return bot
 
 

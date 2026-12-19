@@ -46,3 +46,9 @@ Feature: Guild player queue and playback management
     When resume is called
     Then resume returns true
     And the voice client is resumed
+
+  Scenario: Play next while disconnected keeps the queue
+    Given a disconnected player with 2 queued tracks
+    When play_next is called
+    Then current track is None
+    And the queue has 2 items

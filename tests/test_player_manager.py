@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from bot.player import GuildPlayer, PlayerManager
+from tests.conftest import make_track
+
+
+async def test_get_creates_and_reuses(mock_bot):
+    m = PlayerManager(mock_bot, ffmpeg="/x/ffmpeg")
+    p = m.get(1)
+    assert isinstance(p, GuildPlayer) and p.ffmpeg == "/x/ffmpeg"
+    assert m.get(1) is p
+    assert m.get(2) is not p
+    assert len(m) == 2
+
+
+async def test_peek(mock_bot):
+    m = PlayerManager(mock_bot)
+    assert m.peek(1) is None
+    p = m.get(1)
+    assert m.peek(1) is p
+
+
+async def test_remove_stops_and_drops(mock_bot):
+    m = PlayerManager(mock_bot)
+    p = m.get(1)
+    p.stop = AsyncMock()
+    await m.remove(1)
+    p.stop.assert_awaited_once()
+    assert m.peek(1) is None
+    await m.remove(1)  # no-op
+
+
+async def test_shutdown_removes_all_even_on_error(mock_bot):
+    m = PlayerManager(mock_bot)
+    a, b = m.get(1), m.get(2)
+    a.stop = AsyncMock(side_effect=RuntimeError("boom"))
+    b.stop = AsyncMock()
+    await m.shutdown()
+    b.stop.assert_awaited_once()
+    assert len(m) == 0
+
+
+async def test_idle_disconnect_drops_player(mock_bot, mock_voice_client):
+    m = PlayerManager(mock_bot)
+    p = m.get(1)
+    p.voice_client = mock_voice_client
+    with patch("bot.player.asyncio.sleep", new=AsyncMock()):
+        p._start_idle()
+        await p._idle_task
+    mock_voice_client.disconnect.assert_awaited_once()
+    assert m.peek(1) is None
+
+
+async def test_play_next_disconnected_keeps_queue(mock_bot, caplog):
+    p = GuildPlayer(mock_bot, 1)
+    p.enqueue([make_track(1)])
+    with caplog.at_level(logging.WARNING, logger="bot.player"):
+        await p.play_next()
+    assert len(p.queue) == 1 and p.current is None
+    assert "not connected" in caplog.text
+
+
+async def test_ffmpeg_executable_passed(mock_bot, mock_voice_client):
+    p = GuildPlayer(mock_bot, 1, ffmpeg="/opt/ff")
+    p.voice_client = mock_voice_client
+    p.enqueue([make_track(1)])
+    with patch("discord.FFmpegPCMAudio") as ff, patch("discord.PCMVolumeTransformer"):
+        await p.play_next()
+    assert ff.call_args.kwargs["executable"] == "/opt/ff"
+    mock_voice_client.encoder.set_bitrate.assert_called_once_with(128)
+
+
+async def test_encoder_failure_does_not_raise(mock_bot, mock_voice_client):
+    mock_voice_client.encoder.set_bitrate.side_effect = RuntimeError("x")
+    p = GuildPlayer(mock_bot, 1)
+    p.voice_client = mock_voice_client
+    p.enqueue([make_track(1)])
+    with patch("discord.FFmpegPCMAudio"), patch("discord.PCMVolumeTransformer"):
+        await p.play_next()
+    assert p.current is not None
+
+
+async def test_after_callback_exception_logged(mock_bot, mock_voice_client, caplog):
+    p = GuildPlayer(mock_bot, 1)
+    p.voice_client = mock_voice_client
+    p.enqueue([make_track(1)])
+    with patch("discord.FFmpegPCMAudio"), patch("discord.PCMVolumeTransformer"):
+        await p.play_next()
+    after = mock_voice_client.play.call_args.kwargs["after"]
+
+    async def boom(err=None):
+        raise RuntimeError("kaboom")
+
+    p.play_next = boom
+    with caplog.at_level(logging.ERROR, logger="bot.player"):
+        after(None)
+        import asyncio
+
+        for _ in range(5):
+            await asyncio.sleep(0.01)
+    assert "play_next failed" in caplog.text
+    assert "kaboom" in caplog.text
+
+
+async def test_idle_disconnect_survives_listener_remove_then_rejoin(mock_bot):
+    """Idle disconnect must complete cleanup even if the voice-state listener fires mid-way."""
+    m = PlayerManager(mock_bot)
+    p = m.get(1)
+    vc = MagicMock()
+    vc.is_connected.return_value = True
+    vc.is_playing.return_value = False
+    finished = []
+
+    async def disconnect():
+        vc.is_connected.return_value = False
+        await m.remove(1)  # listener-style cleanup while disconnect is in flight
+        await asyncio.sleep(0)
+        finished.append(True)
+
+    vc.disconnect = disconnect
+    p.voice_client = vc
+    with patch("bot.player.asyncio.sleep", new=AsyncMock()):
+        p._start_idle()
+        task = p._idle_task
+        await task
+    assert finished == [True] and not task.cancelled()
+    assert p.voice_client is None
+    # /play again: a fresh player connects cleanly
+    p2 = m.get(1)
+    assert p2 is not p
+    chan = MagicMock()
+    chan.connect = AsyncMock(return_value=MagicMock())
+    await p2.connect(chan)
+    chan.connect.assert_awaited_once()
+
+
+async def test_stop_is_idempotent(mock_bot, mock_voice_client):
+    p = GuildPlayer(mock_bot, 1)
+    p.voice_client = mock_voice_client
+    await asyncio.gather(p.stop(), p.stop())
+    mock_voice_client.disconnect.assert_awaited_once()
+
+
+async def test_after_callback_with_closed_loop_is_quiet(mock_bot, mock_voice_client):
+    p = GuildPlayer(mock_bot, 1)
+    p.voice_client = mock_voice_client
+    p.enqueue([make_track(1)])
+    with patch("discord.FFmpegPCMAudio"), patch("discord.PCMVolumeTransformer"):
+        await p.play_next()
+    after = mock_voice_client.play.call_args.kwargs["after"]
+    with patch("bot.player.asyncio.run_coroutine_threadsafe", side_effect=RuntimeError):
+        after(None)  # must not raise

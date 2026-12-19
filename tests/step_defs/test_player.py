@@ -31,11 +31,19 @@ def empty_player(mock_bot):
 
 
 @given("a player with 3 queued tracks", target_fixture="player")
-def player_with_3_tracks(mock_bot, context):
+def player_with_3_tracks(mock_bot, mock_voice_client, context):
     p = GuildPlayer(mock_bot, guild_id=1)
+    p.voice_client = mock_voice_client
     tracks = [make_track(i) for i in range(1, 4)]
     context["first_track"] = tracks[0]
     p.enqueue(tracks)
+    return p
+
+
+@given("a disconnected player with 2 queued tracks", target_fixture="player")
+def disconnected_player(mock_bot):
+    p = GuildPlayer(mock_bot, guild_id=1)
+    p.enqueue([make_track(1), make_track(2)])
     return p
 
 
@@ -80,21 +88,21 @@ def enqueue_tracks(player, count):
 
 
 @when("play_next is called")
-def call_play_next(player, event_loop):
+def call_play_next(player, loop):
     with patch("discord.FFmpegPCMAudio"), patch("discord.PCMVolumeTransformer"):
-        event_loop.run_until_complete(player.play_next())
+        loop.run_until_complete(player.play_next())
 
 
 @when("skip is called", target_fixture="skip_result")
-def call_skip(player, event_loop, context):
-    result = event_loop.run_until_complete(player.skip())
+def call_skip(player, loop, context):
+    result = loop.run_until_complete(player.skip())
     context["skip_result"] = result
     return result
 
 
 @when("stop is called")
-def call_stop(player, event_loop):
-    event_loop.run_until_complete(player.stop())
+def call_stop(player, loop):
+    loop.run_until_complete(player.stop())
 
 
 @when("pause is called", target_fixture="pause_result")
