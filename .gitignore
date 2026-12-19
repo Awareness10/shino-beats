@@ -16,3 +16,6 @@ bot_config.json
 # Docs (keep README)
 *.md
 !README.md
+
+# Team workspace
+.devteam/
