@@ -2,12 +2,21 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import logging
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
+import requests
 import spotipy
 import yt_dlp
 from spotipy.oauth2 import SpotifyClientCredentials
+
+from bot.errors import ResolveError
+
+log = logging.getLogger(__name__)
 
 SPOTIFY_TRACK_RE = re.compile(r"open\.spotify\.com/track/([a-zA-Z0-9]+)")
 SPOTIFY_PLAYLIST_RE = re.compile(r"open\.spotify\.com/playlist/([a-zA-Z0-9]+)")
@@ -36,6 +45,11 @@ FFMPEG_OPTS = {
 }
 
 
+def set_ytdl_cache_dir(path: Path | None) -> None:
+    """Point yt-dlp's cache at `path`, or disable caching if None."""
+    YDL_OPTS["cachedir"] = str(path) if path else False
+
+
 @dataclass
 class Track:
     title: str
@@ -45,42 +59,42 @@ class Track:
 
 def _create_spotify(client_id: str, client_secret: str) -> spotipy.Spotify:
     return spotipy.Spotify(
-        auth_manager=SpotifyClientCredentials(
-            client_id=client_id, client_secret=client_secret
-        )
+        auth_manager=SpotifyClientCredentials(client_id=client_id, client_secret=client_secret)
     )
+
+
+def _spotify_query(track: Mapping[str, Any] | None) -> str | None:
+    """Return 'Artist - Title' for a Spotify track dict, or None if unusable."""
+    if not track or not track.get("name"):
+        return None
+    artists = track["artists"] if "artists" in track else []
+    if artists:
+        return f"{artists[0]['name']} - {track['name']}"
+    return str(track["name"])
 
 
 def _resolve_spotify_tracks(sp: spotipy.Spotify, url: str) -> list[str]:
     """Return list of 'artist - title' search queries from a Spotify URL."""
-    queries: list[str] = []
+    raw: list[Mapping[str, Any] | None] = []
 
     if m := SPOTIFY_TRACK_RE.search(url):
-        track = sp.track(m.group(1))
-        if track:
-            artist = track["artists"][0]["name"]
-            queries.append(f"{artist} - {track['name']}")
+        raw.append(sp.track(m.group(1)))
 
     elif m := SPOTIFY_PLAYLIST_RE.search(url):
         results = sp.playlist_tracks(m.group(1))
         if results:
-            for item in results["items"]:
-                track = item["track"]
-                if track:
-                    artist = track["artists"][0]["name"]
-                    queries.append(f"{artist} - {track['name']}")
+            raw.extend(item.get("track") for item in results["items"])
 
     elif m := SPOTIFY_ALBUM_RE.search(url):
         results = sp.album_tracks(m.group(1))
         if results:
-            for track in results["items"]:
-                artist = track["artists"][0]["name"]
-                queries.append(f"{artist} - {track['name']}")
+            raw.extend(results["items"])
 
-    return queries
+    queries = (_spotify_query(t) for t in raw)
+    return [q for q in queries if q]
 
 
-def _ytdl_extract(query: str) -> dict[str, object] | None:
+def _ytdl_extract(query: str) -> dict[str, Any] | None:
     with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:  # type: ignore[arg-type]
         info = ydl.extract_info(query, download=False)
         if not info:
@@ -91,45 +105,57 @@ def _ytdl_extract(query: str) -> dict[str, object] | None:
         return info  # type: ignore[return-value]
 
 
+def _info_to_track(info: Mapping[str, Any] | None, query: str, fallback_title: str) -> Track | None:
+    """Build a Track from yt-dlp info, or None if there is no stream URL."""
+    if not info or not info.get("url"):
+        return None
+    return Track(
+        title=str(info.get("title", fallback_title)),
+        url=str(info["url"]),
+        original_query=query,
+    )
+
+
+async def _extract(loop: asyncio.AbstractEventLoop, search: str) -> dict[str, Any] | None:
+    """Run _ytdl_extract in the executor; yt-dlp failures become None."""
+    try:
+        return await loop.run_in_executor(None, functools.partial(_ytdl_extract, search))
+    except (yt_dlp.utils.DownloadError, yt_dlp.utils.ExtractorError) as e:
+        log.warning("yt-dlp failed for %r: %s", search, e)
+        return None
+
+
 async def resolve(
     query: str,
-    loop: asyncio.AbstractEventLoop,
+    loop: asyncio.AbstractEventLoop | None = None,
     spotify: spotipy.Spotify | None = None,
 ) -> list[Track]:
-    """Resolve a user query into a list of playable Tracks."""
+    """Resolve a user query into a list of playable Tracks.
+
+    Raises ResolveError if a Spotify link cannot be read.
+    """
+    if loop is None:
+        loop = asyncio.get_running_loop()
     tracks: list[Track] = []
 
     # Spotify URL -> list of search queries -> YouTube
     if "spotify.com" in query and spotify:
-        search_queries = await loop.run_in_executor(
-            None, functools.partial(_resolve_spotify_tracks, spotify, query)
-        )
-        for sq in search_queries:
-            info = await loop.run_in_executor(
-                None, functools.partial(_ytdl_extract, sq)
+        try:
+            search_queries = await loop.run_in_executor(
+                None, functools.partial(_resolve_spotify_tracks, spotify, query)
             )
-            if info and info.get("url"):
-                tracks.append(
-                    Track(
-                        title=str(info.get("title", sq)),
-                        url=str(info["url"]),
-                        original_query=sq,
-                    )
-                )
+        except (spotipy.SpotifyException, requests.RequestException) as e:
+            log.warning("Spotify lookup failed for %r: %s", query, e)
+            raise ResolveError("Couldn't read that Spotify link.") from e
+        for sq in search_queries:
+            track = _info_to_track(await _extract(loop, sq), sq, sq)
+            if track:
+                tracks.append(track)
+            else:
+                log.warning("Skipping unresolved Spotify track %r", sq)
         return tracks
 
     # YouTube URL or text search -> YouTube directly
-    if YOUTUBE_RE.search(query):
-        search = query
-    else:
-        search = f"ytsearch1:{query}"
-
-    info = await loop.run_in_executor(
-        None, functools.partial(_ytdl_extract, search)
-    )
-    if info and info.get("url"):
-        tracks.append(
-            Track(title=str(info.get("title", query)), url=str(info["url"]), original_query=query)
-        )
-
-    return tracks
+    search = query if YOUTUBE_RE.search(query) else f"ytsearch1:{query}"
+    track = _info_to_track(await _extract(loop, search), query, query)
+    return [track] if track else []

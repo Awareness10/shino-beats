@@ -3,14 +3,24 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import MagicMock, patch
 
+import pytest
+import spotipy
+import yt_dlp
+
+from bot.errors import ResolveError
 from bot.sources import (
     SPOTIFY_ALBUM_RE,
     SPOTIFY_PLAYLIST_RE,
     SPOTIFY_TRACK_RE,
+    YDL_OPTS,
     YOUTUBE_RE,
+    Track,
+    _info_to_track,
     _resolve_spotify_tracks,
+    _spotify_query,
     _ytdl_extract,
     resolve,
+    set_ytdl_cache_dir,
 )
 
 # --- Regex tests ---
@@ -104,43 +114,81 @@ class TestResolveSpotifyTracks:
 # --- _ytdl_extract tests ---
 
 
+@pytest.fixture
+def ydl_mock():
+    """Patch YoutubeDL; returns the mock whose extract_info.return_value tests set."""
+    with patch("bot.sources.yt_dlp.YoutubeDL") as mock_ydl_cls:
+        ydl = MagicMock()
+        mock_ydl_cls.return_value.__enter__ = MagicMock(return_value=ydl)
+        mock_ydl_cls.return_value.__exit__ = MagicMock(return_value=False)
+        yield ydl
+
+
 class TestYtdlExtract:
-    @patch("bot.sources.yt_dlp.YoutubeDL")
-    def test_returns_info(self, mock_ydl_cls):
+    def test_returns_info(self, ydl_mock):
         info = {"title": "Test", "url": "http://audio.mp3"}
-        mock_ydl_cls.return_value.__enter__ = MagicMock(return_value=MagicMock())
-        mock_ydl_cls.return_value.__exit__ = MagicMock(return_value=False)
-        mock_ydl_cls.return_value.__enter__.return_value.extract_info.return_value = info
+        ydl_mock.extract_info.return_value = info
 
-        result = _ytdl_extract("test query")
-        assert result == info
+        assert _ytdl_extract("test query") == info
 
-    @patch("bot.sources.yt_dlp.YoutubeDL")
-    def test_returns_none_when_no_info(self, mock_ydl_cls):
-        mock_ydl_cls.return_value.__enter__ = MagicMock(return_value=MagicMock())
-        mock_ydl_cls.return_value.__exit__ = MagicMock(return_value=False)
-        mock_ydl_cls.return_value.__enter__.return_value.extract_info.return_value = None
+    def test_returns_none_when_no_info(self, ydl_mock):
+        ydl_mock.extract_info.return_value = None
 
         assert _ytdl_extract("bad query") is None
 
-    @patch("bot.sources.yt_dlp.YoutubeDL")
-    def test_unwraps_entries(self, mock_ydl_cls):
+    def test_unwraps_entries(self, ydl_mock):
         first = {"title": "First", "url": "http://first.mp3"}
-        info = {"entries": [first, {"title": "Second"}]}
-        mock_ydl_cls.return_value.__enter__ = MagicMock(return_value=MagicMock())
-        mock_ydl_cls.return_value.__exit__ = MagicMock(return_value=False)
-        mock_ydl_cls.return_value.__enter__.return_value.extract_info.return_value = info
+        ydl_mock.extract_info.return_value = {"entries": [first, {"title": "Second"}]}
 
         assert _ytdl_extract("search") == first
 
-    @patch("bot.sources.yt_dlp.YoutubeDL")
-    def test_empty_entries_returns_none(self, mock_ydl_cls):
-        info = {"entries": []}
-        mock_ydl_cls.return_value.__enter__ = MagicMock(return_value=MagicMock())
-        mock_ydl_cls.return_value.__exit__ = MagicMock(return_value=False)
-        mock_ydl_cls.return_value.__enter__.return_value.extract_info.return_value = info
+    def test_empty_entries_returns_none(self, ydl_mock):
+        ydl_mock.extract_info.return_value = {"entries": []}
 
         assert _ytdl_extract("empty search") is None
+
+
+class TestSpotifyQuery:
+    def test_normal(self):
+        assert _spotify_query({"name": "Song", "artists": [{"name": "Artist"}]}) == "Artist - Song"
+
+    def test_empty_artists(self):
+        assert _spotify_query({"name": "Song", "artists": []}) == "Song"
+
+    def test_none(self):
+        assert _spotify_query(None) is None
+
+    def test_missing_name(self):
+        assert _spotify_query({"artists": [{"name": "A"}]}) is None
+
+
+class TestInfoToTrack:
+    def test_builds_track(self):
+        t = _info_to_track({"title": "T", "url": "u"}, "q", "fb")
+        assert t == Track(title="T", url="u", original_query="q")
+
+    def test_fallback_title(self):
+        t = _info_to_track({"url": "u"}, "q", "fb")
+        assert t is not None and t.title == "fb"
+
+    def test_none_without_url(self):
+        assert _info_to_track({"title": "T"}, "q", "fb") is None
+        assert _info_to_track(None, "q", "fb") is None
+
+
+class TestSetYtdlCacheDir:
+    def test_sets_and_disables(self, tmp_path):
+        old = YDL_OPTS.get("cachedir")
+        try:
+            set_ytdl_cache_dir(tmp_path)
+            assert YDL_OPTS["cachedir"] == str(tmp_path)
+            set_ytdl_cache_dir(None)
+            assert YDL_OPTS["cachedir"] is False
+        finally:
+            if old is None:
+                YDL_OPTS.pop("cachedir", None)
+            else:
+                YDL_OPTS["cachedir"] = old
 
 
 # --- resolve() async tests ---
@@ -233,3 +281,52 @@ class TestResolve:
         loop.close()
 
         assert tracks == []
+
+    @patch("bot.sources._ytdl_extract")
+    def test_download_error_returns_empty(self, mock_extract):
+        mock_extract.side_effect = yt_dlp.utils.DownloadError("boom")
+
+        assert self._run(resolve("test")) == []
+
+    @patch("bot.sources._ytdl_extract")
+    @patch("bot.sources._resolve_spotify_tracks")
+    def test_spotify_exception_raises_resolve_error(self, mock_sp_resolve, mock_extract):
+        mock_sp_resolve.side_effect = spotipy.SpotifyException(404, -1, "nope")
+
+        with pytest.raises(ResolveError, match="Couldn't read that Spotify link."):
+            self._run(resolve("https://open.spotify.com/track/abc", None, MagicMock()))
+        mock_extract.assert_not_called()
+
+    @patch("bot.sources._ytdl_extract")
+    def test_spotify_playlist_skips_none_track_and_failed_extract(self, mock_extract):
+        sp = MagicMock()
+        sp.playlist_tracks.return_value = {
+            "items": [
+                {"track": {"name": "S1", "artists": [{"name": "A1"}]}},
+                {"track": None},
+                {"track": {"name": "S2", "artists": [{"name": "A2"}]}},
+            ]
+        }
+        mock_extract.side_effect = [
+            {"title": "A1 - S1", "url": "http://1"},
+            yt_dlp.utils.DownloadError("fail"),
+        ]
+
+        tracks = self._run(resolve("https://open.spotify.com/playlist/xyz", None, sp))
+
+        assert [t.original_query for t in tracks] == ["A1 - S1"]
+
+    @patch("bot.sources._ytdl_extract")
+    def test_spotify_album(self, mock_extract):
+        sp = MagicMock()
+        sp.album_tracks.return_value = {
+            "items": [
+                {"name": "T1", "artists": [{"name": "A1"}]},
+                {"name": "T2", "artists": [{"name": "A2"}]},
+            ]
+        }
+        mock_extract.side_effect = lambda q: {"title": q, "url": f"http://{q}"}
+
+        tracks = self._run(resolve("https://open.spotify.com/album/def", None, sp))
+
+        assert [t.title for t in tracks] == ["A1 - T1", "A2 - T2"]
