@@ -1234,7 +1234,7 @@ wheels = [
 
 [[package]]
 name = "shino-beats"
-version = "0.2.2"
+version = "0.2.3"
 source = { editable = "." }
 dependencies = [
     { name = "py-cord", extra = ["voice"] },
