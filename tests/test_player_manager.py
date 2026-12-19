@@ -233,3 +233,64 @@ async def test_playing_but_disconnected_warns(mock_bot, mock_voice_client, caplo
     ):
         await p.play_next()
     assert "playing but not connected" in caplog.text
+
+
+def _vc_with_dave(session, **kw):
+    vc = MagicMock()
+    vc.is_connected.return_value = True
+    vc.is_playing.return_value = True
+    vc.encoder = object()
+    vc._connection.dave_session = session
+    return vc
+
+
+async def test_voice_state_logged_dave_ready(mock_bot, caplog):
+    p = GuildPlayer(mock_bot, 3)
+    p.voice_client = _vc_with_dave(MagicMock(ready=True))
+    with caplog.at_level(logging.INFO, logger="bot.player"):
+        await p._log_voice_state(delay=0)
+    assert "Voice state (guild 3)" in caplog.text
+    assert "connected=True" in caplog.text and "dave_ready=True" in caplog.text
+    assert "DAVE session not ready" not in caplog.text
+
+
+async def test_voice_state_warns_when_dave_not_ready(mock_bot, caplog):
+    p = GuildPlayer(mock_bot, 3)
+    p.voice_client = _vc_with_dave(MagicMock(ready=False))
+    with caplog.at_level(logging.INFO, logger="bot.player"):
+        await p._log_voice_state(delay=0)
+    assert "dave_ready=False" in caplog.text
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert "Pycord #3442" in warnings[0].getMessage()
+
+
+async def test_voice_state_missing_attributes_never_raises(mock_bot, caplog):
+    p = GuildPlayer(mock_bot, 3)
+    p.voice_client = object()  # no is_connected, _connection, encoder...
+    with caplog.at_level(logging.INFO, logger="bot.player"):
+        await p._log_voice_state(delay=0)
+    assert "dave_ready=none" in caplog.text
+    p.voice_client = None
+    await p._log_voice_state(delay=0)
+
+
+async def test_voice_state_session_without_ready_attr(mock_bot, caplog):
+    p = GuildPlayer(mock_bot, 3)
+    p.voice_client = _vc_with_dave(object())
+    with caplog.at_level(logging.INFO, logger="bot.player"):
+        await p._log_voice_state(delay=0)
+    assert "dave_ready=unknown(object)" in caplog.text
+    assert "DAVE session not ready" not in caplog.text
+
+
+async def test_diag_task_started_and_cancelled_on_stop(mock_bot, mock_voice_client):
+    p = GuildPlayer(mock_bot, 1)
+    p.voice_client = mock_voice_client
+    p.enqueue([make_track(1)])
+    with patch("discord.FFmpegPCMAudio"), patch("discord.PCMVolumeTransformer"):
+        await p.play_next()
+    task = p._diag_task
+    assert task is not None and not task.done()
+    await p.stop()
+    await asyncio.sleep(0)
+    assert task.cancelled() and p._diag_task is None

@@ -42,6 +42,7 @@ class GuildPlayer:
         self.current: Track | None = None
         self.voice_client: discord.VoiceClient | None = None
         self._idle_task: asyncio.Task | None = None
+        self._diag_task: asyncio.Task | None = None
 
     async def connect(self, channel: discord.VoiceChannel | discord.StageChannel) -> None:
         if self.voice_client and self.voice_client.is_connected():
@@ -120,6 +121,8 @@ class GuildPlayer:
             fut.add_done_callback(_log_future_exc)
 
         vc.play(source, after=after_callback)
+        self._cancel_diag()
+        self._diag_task = asyncio.ensure_future(self._log_voice_state())
         if vc.is_playing() and not vc.is_connected():
             log.warning("Guild %s: voice client is playing but not connected.", self.guild_id)
         # Set after play() so the encoder is initialized; never let this break playback.
@@ -140,6 +143,7 @@ class GuildPlayer:
         self.queue.clear()
         self.current = None
         self._cancel_idle()
+        self._cancel_diag()
         # Detach first so re-entrant stop() calls are no-ops.
         vc, self.voice_client = self.voice_client, None
         if vc:
@@ -175,6 +179,49 @@ class GuildPlayer:
                         self._on_idle_disconnect(self.guild_id)
 
         self._idle_task = asyncio.ensure_future(_disconnect_after_idle())
+
+    def _voice_state_report(self) -> tuple[str, bool]:
+        """Describe the voice client state; never raises. Second item: DAVE not ready."""
+        vc = self.voice_client
+        try:
+            connected = getattr(vc, "is_connected", lambda: None)()
+            playing = getattr(vc, "is_playing", lambda: None)()
+        except Exception:  # noqa: BLE001
+            connected = playing = "?"
+        session = getattr(getattr(vc, "_connection", None), "dave_session", None)
+        if session is None:
+            dave = "none"
+            not_ready = False
+        else:
+            ready = getattr(session, "ready", None)
+            dave = repr(ready) if ready is not None else f"unknown({type(session).__name__})"
+            not_ready = ready is not None and not ready
+        encoder = getattr(vc, "encoder", None)
+        line = (
+            f"Voice state (guild {self.guild_id}): connected={connected}, playing={playing}, "
+            f"dave_ready={dave}, encoder={'set' if encoder else 'none'}"
+        )
+        return line, not_ready
+
+    async def _log_voice_state(self, delay: float = 1.0) -> None:
+        try:
+            await asyncio.sleep(delay)
+            line, not_ready = self._voice_state_report()
+            log.info(line)
+            if not_ready:
+                log.warning(
+                    "DAVE session not ready: audio will be dropped by Discord clients; "
+                    "see Pycord #3442"
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.debug("Voice state diagnostic failed", exc_info=True)
+
+    def _cancel_diag(self) -> None:
+        if self._diag_task and not self._diag_task.done():
+            self._diag_task.cancel()
+        self._diag_task = None
 
     def _cancel_idle(self) -> None:
         if self._idle_task and not self._idle_task.done():
