@@ -1,4 +1,5 @@
-from __future__ import annotations
+# NOTE: no `from __future__ import annotations` here; py-cord inspects the real
+# annotation objects of slash commands to build their options.
 
 import asyncio
 import logging

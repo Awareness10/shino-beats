@@ -439,3 +439,49 @@ class TestStopRegression:
         await cog.on_voice_state_update(member, MagicMock(), after)
         assert manager.peek(1) is newer
         newer.voice_client.disconnect.assert_not_called()
+
+
+# --- slash option registration (regression: string annotations broke option parsing) ---
+
+SLASH_COMMANDS = ["play", "skip", "stop", "pause", "resume", "queue", "now_playing"]
+
+
+class TestSlashOptions:
+    @pytest.mark.parametrize("name", SLASH_COMMANDS)
+    def test_options_are_real_classes_without_ctx(self, cog, name):
+        command = getattr(cog, name)
+        for opt in command.options:
+            assert opt.name != "ctx"
+            assert isinstance(opt._raw_type, type), f"{opt.name}: {opt._raw_type!r}"
+
+    def test_play_has_single_string_query_option(self, cog):
+        from discord.enums import SlashCommandOptionType
+
+        options = cog.play.options
+        assert [o.name for o in options] == ["query"]
+        assert options[0].input_type == SlashCommandOptionType.string
+
+    @pytest.mark.asyncio
+    @patch("bot.music_cog.resolve", new_callable=AsyncMock)
+    async def test_play_invoke_reaches_cog_body(self, mock_resolve, cog, ctx, mock_player):
+        track = make_track(1)
+        mock_resolve.return_value = [track]
+        mock_player.current = None
+
+        async def set_current():
+            mock_player.current = track
+
+        mock_player.play_next = AsyncMock(side_effect=set_current)
+        cog.players.get.return_value = mock_player
+        ctx.interaction.data = {
+            "options": [{"name": "query", "type": 3, "value": "fred again london"}]
+        }
+
+        # add_cog normally sets command.cog; do that by hand.
+        command = cog.play
+        command.cog = cog
+        await command._invoke(ctx)
+
+        mock_resolve.assert_awaited_once()
+        assert mock_resolve.call_args[0][0] == "fred again london"
+        assert track.title in ctx.followup.send.call_args[0][0]
