@@ -1,6 +1,6 @@
 [project]
 name = "shino-beats"
-version = "0.2.1"
+version = "0.2.2"
 description = "High Quality Discord music bot with YouTube and Spotify support"
 readme = "README.md"
 requires-python = ">=3.12"
